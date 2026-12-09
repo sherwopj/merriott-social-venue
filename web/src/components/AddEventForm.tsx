@@ -17,6 +17,18 @@ const CATEGORY_OPTIONS = [
 
 const ROOM_OPTIONS = ['MSV Function Room', 'MSV Front Bar'] as const
 
+// Mirrors the API's check: an end time before the start is fine for an event that runs past
+// midnight (up to 06:00 the next morning), but anything later is almost certainly a typo.
+const LATEST_OVERNIGHT_END = '06:00'
+
+function eventTimesError(startTime: string, endTime: string): string | null {
+  if (endTime === startTime) return 'The end time is the same as the start time.'
+  if (endTime < startTime && endTime > LATEST_OVERNIGHT_END) {
+    return `The end time (${endTime}) is before the start time (${startTime}). For an event that finishes after midnight, use an end time between 00:00 and ${LATEST_OVERNIGHT_END}.`
+  }
+  return null
+}
+
 function resolveInitialCategory(existingEvent?: UpcomingEvent): string {
   const match = CATEGORY_OPTIONS.find(
     (opt) => opt.toLowerCase() === (existingEvent?.category ?? '').toLowerCase(),
@@ -32,7 +44,7 @@ export function AddEventForm({
 }: {
   credential: string
   existingEvent?: UpcomingEvent
-  onSaved: (event: UpcomingEvent) => void
+  onSaved: (event: UpcomingEvent, calendarWarning?: string) => void
   onCredentialInvalid: () => void
 }) {
   const isEditing = Boolean(existingEvent)
@@ -55,12 +67,20 @@ export function AddEventForm({
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [successMessage, setSuccessMessage] = useState<string | null>(null)
+  const [calendarWarning, setCalendarWarning] = useState<string | null>(null)
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-    setSubmitting(true)
     setSubmitError(null)
     setSuccessMessage(null)
+    setCalendarWarning(null)
+
+    const timesError = eventTimesError(startTime, endTime)
+    if (timesError) {
+      setSubmitError(timesError)
+      return
+    }
+    setSubmitting(true)
 
     try {
       const formData = new FormData()
@@ -95,7 +115,9 @@ export function AddEventForm({
       }, onCredentialInvalid)
       const data = await res.json()
 
-      onSaved(data.event as UpcomingEvent)
+      const warning = typeof data.calendarWarning === 'string' ? data.calendarWarning : undefined
+      onSaved(data.event as UpcomingEvent, warning)
+      setCalendarWarning(warning ?? null)
       setSuccessMessage(
         isEditing ? `"${data.event.title}" was updated.` : `"${data.event.title}" was added. View it on the Events page.`,
       )
@@ -224,6 +246,7 @@ export function AddEventForm({
       </button>
       {submitError && <p className="submit-message submit-message--error">{submitError}</p>}
       {successMessage && <p className="submit-message">{successMessage}</p>}
+      {calendarWarning && <p className="submit-message submit-message--error">{calendarWarning}</p>}
     </form>
   )
 }

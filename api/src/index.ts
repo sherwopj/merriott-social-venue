@@ -365,6 +365,39 @@ async function sendEventNotificationEmail(params: {
   }
 }
 
+// Times are "HH:MM" strings, so they compare correctly as plain strings.
+// An end time earlier than the start (e.g. 19:00–00:00) means the event runs past midnight,
+// so the end falls on the next day. Google rejects an end before the start outright.
+const LATEST_OVERNIGHT_END = '06:00'
+
+function nextDay(date: string): string {
+  const d = new Date(`${date}T00:00:00Z`)
+  d.setUTCDate(d.getUTCDate() + 1)
+  return d.toISOString().slice(0, 10)
+}
+
+function calendarTimes(date: string, startTime: string, endTime: string) {
+  const endDate = endTime < startTime ? nextDay(date) : date
+  return {
+    start: { dateTime: `${date}T${startTime}:00`, timeZone: 'Europe/London' },
+    end: { dateTime: `${endDate}T${endTime}:00`, timeZone: 'Europe/London' },
+  }
+}
+
+// Returns a message for the admin if the times can't make a sensible event, otherwise null.
+function eventTimesError(startTime: string, endTime: string): string | null {
+  if (endTime === startTime) return 'The end time is the same as the start time.'
+  if (endTime < startTime && endTime > LATEST_OVERNIGHT_END) {
+    return `The end time (${endTime}) is before the start time (${startTime}). For an event that finishes after midnight, use an end time between 00:00 and ${LATEST_OVERNIGHT_END}.`
+  }
+  return null
+}
+
+function calendarWarning(action: string, e: unknown): string {
+  const reason = e instanceof Error && e.message ? e.message : 'unknown error'
+  return `Saved, but the Google Calendar entry could not be ${action}: ${reason}`
+}
+
 function buildCalendarEventBody(
   title: string,
   description: string,
@@ -377,8 +410,7 @@ function buildCalendarEventBody(
   return {
     summary: title,
     description: `${description}\n\nCategory: ${kicker}\nAdded via website by ${editorEmail}`,
-    start: { dateTime: `${date}T${startTime}:00`, timeZone: 'Europe/London' },
-    end: { dateTime: `${date}T${endTime}:00`, timeZone: 'Europe/London' },
+    ...calendarTimes(date, startTime, endTime),
   }
 }
 
@@ -511,11 +543,18 @@ app.post(
       return
     }
 
+    const timesError = eventTimesError(parsedStartTime, parsedEndTime)
+    if (timesError) {
+      res.status(400).json({ error: timesError })
+      return
+    }
+
     const file = (req as any).file as { buffer: Buffer; mimetype: string; originalname: string } | undefined
     const photoDirectUrl = file ? await uploadPhoto(file) : ''
 
     let calendarEventId = ''
     let calendarEventLink = ''
+    let calendarWarningMessage: string | undefined
     const eventCalendarId = calendarIdForRoom(resolvedRoom)
     if (calendar && eventCalendarId) {
       try {
@@ -535,6 +574,7 @@ app.post(
         calendarEventLink = created.data.htmlLink ?? ''
       } catch (e) {
         console.error(`[upcoming-events] Failed to create calendar event for "${title}":`, e)
+        calendarWarningMessage = calendarWarning('created', e)
       }
     }
 
@@ -609,6 +649,7 @@ app.post(
         endTime: parsedEndTime,
         addedBy: editorEmail,
       },
+      calendarWarning: calendarWarningMessage,
     })
   },
 )
@@ -655,6 +696,12 @@ app.put(
       return
     }
 
+    const timesError = eventTimesError(parsedStartTime, parsedEndTime)
+    if (timesError) {
+      res.status(400).json({ error: timesError })
+      return
+    }
+
     const file = (req as any).file as { buffer: Buffer; mimetype: string; originalname: string } | undefined
     let photoDirectUrl = typeof currentImageUrl === 'string' ? currentImageUrl.trim() : ''
     if (file) {
@@ -667,6 +714,7 @@ app.put(
 
     let finalCalendarEventId = typeof calendarEventId === 'string' ? calendarEventId.trim() : ''
     let finalCalendarEventLink = typeof calendarEventLink === 'string' ? calendarEventLink.trim() : ''
+    let calendarWarningMessage: string | undefined
     const targetCalendarId = calendarIdForRoom(resolvedRoom)
     const priorCalendarId = calendarIdForRoom(priorRoom)
     if (calendar && targetCalendarId) {
@@ -704,6 +752,7 @@ app.put(
           finalCalendarEventLink = created.data.htmlLink ?? ''
         } catch (e2) {
           console.error(`[upcoming-events] Calendar create fallback also failed for row ${row}:`, e2)
+          calendarWarningMessage = calendarWarning('updated', e2)
         }
       }
     }
@@ -764,6 +813,7 @@ app.put(
         addedBy: typeof addedBy === 'string' && addedBy ? addedBy : editorEmail,
         lastUpdatedBy: editorEmail,
       },
+      calendarWarning: calendarWarningMessage,
     })
   },
 )
@@ -1245,8 +1295,7 @@ async function createBookingRecord(
         requestBody: {
           summary: eventSummary,
           description: eventDescription,
-          start: { dateTime: `${date}T${startTime || '00:00'}:00`, timeZone: 'Europe/London' },
-          end: { dateTime: `${date}T${endTime || '00:00'}:00`, timeZone: 'Europe/London' },
+          ...calendarTimes(date, startTime || '00:00', endTime || '00:00'),
         },
       })
       htmlLink = calendarRes.data.htmlLink || ''
@@ -1709,8 +1758,7 @@ app.put('/api/admin/bookings/:reference', async (req, res) => {
             attendees: updated.attendees, exemption: existing.exemption, notes: updated.notes,
             clubWillClean: updated.clubWillClean,
           }),
-          start: { dateTime: `${updated.date}T${updated.startTime || '00:00'}:00`, timeZone: 'Europe/London' },
-          end: { dateTime: `${updated.date}T${updated.endTime || '00:00'}:00`, timeZone: 'Europe/London' },
+          ...calendarTimes(updated.date, updated.startTime || '00:00', updated.endTime || '00:00'),
         },
       })
     } catch (e) {

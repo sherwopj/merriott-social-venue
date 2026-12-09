@@ -23,6 +23,8 @@ export function ManageUpcomingEvents({
   const [editingId, setEditingId] = useState<string | null>(null)
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [deleteError, setDeleteError] = useState<string | null>(null)
+  // The edit form closes on save, so a calendar problem it reports is shown here instead.
+  const [calendarWarning, setCalendarWarning] = useState<string | null>(null)
 
   const load = useCallback(() => {
     setLoadError(null)
@@ -74,6 +76,7 @@ export function ManageUpcomingEvents({
   return (
     <div>
       {deleteError && <p className="submit-message submit-message--error">{deleteError}</p>}
+      {calendarWarning && <p className="submit-message submit-message--error">{calendarWarning}</p>}
 
       {events.length === 0 ? (
         <p className="field-hint">No upcoming events yet.</p>
@@ -134,7 +137,8 @@ export function ManageUpcomingEvents({
                     <AddEventForm
                       credential={credential}
                       existingEvent={ev}
-                      onSaved={() => {
+                      onSaved={(_event, warning) => {
+                        setCalendarWarning(warning ?? null)
                         setEditingId(null)
                         void load()
                       }}
